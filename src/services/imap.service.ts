@@ -765,6 +765,20 @@ export default class ImapService {
   // Move / Delete
   // -------------------------------------------------------------------------
 
+  private static async copyThenDelete(
+    client: ImapFlow,
+    range: string,
+    destinationMailbox: string,
+  ): Promise<void> {
+    // Prefer COPY+DELETE over MOVE. Some servers advertise MOVE but never complete
+    // the operation (client hangs waiting for OK). COPY+DELETE is slower but robust.
+    await client.messageCopy(range, destinationMailbox, { uid: true });
+    const ok = await client.messageDelete(range, { uid: true });
+    if (!ok) {
+      throw new Error('IMAP server rejected the delete step after copy.');
+    }
+  }
+
   async moveEmail(
     accountName: string,
     emailId: string,
@@ -777,10 +791,7 @@ export default class ImapService {
     await ImapService.assertRealMailbox(client, safeSource);
     const lock = await client.getMailboxLock(safeSource);
     try {
-      const ok = await client.messageMove(emailId, safeDest, { uid: true });
-      if (!ok) {
-        throw new Error(`IMAP server rejected the move from "${safeSource}" to "${safeDest}".`);
-      }
+      await ImapService.copyThenDelete(client, emailId, safeDest);
     } finally {
       lock.release();
     }
@@ -813,10 +824,7 @@ export default class ImapService {
 
       const lock = await client.getMailboxLock(safeMailbox);
       try {
-        const ok = await client.messageMove(emailId, trashPath, { uid: true });
-        if (!ok) {
-          throw new Error('IMAP server rejected the move to Trash.');
-        }
+        await ImapService.copyThenDelete(client, emailId, trashPath);
       } finally {
         lock.release();
       }
@@ -924,13 +932,8 @@ export default class ImapService {
     };
     try {
       const range = ids.join(',');
-      const ok = await client.messageMove(range, destination, { uid: true });
-      if (ok) {
-        result.succeeded = ids.length;
-      } else {
-        result.failed = ids.length;
-        result.errors = ['IMAP server rejected the move operation.'];
-      }
+      await ImapService.copyThenDelete(client, range, destination);
+      result.succeeded = ids.length;
     } catch (err) {
       result.failed = ids.length;
       result.errors = [err instanceof Error ? err.message : String(err)];
@@ -981,13 +984,8 @@ export default class ImapService {
       const lock = await client.getMailboxLock(mailbox);
       try {
         const range = ids.join(',');
-        const ok = await client.messageMove(range, trashPath, { uid: true });
-        if (ok) {
-          result.succeeded = ids.length;
-        } else {
-          result.failed = ids.length;
-          result.errors = ['IMAP server rejected the move to Trash.'];
-        }
+        await ImapService.copyThenDelete(client, range, trashPath);
+        result.succeeded = ids.length;
       } catch (err) {
         result.failed = ids.length;
         result.errors = [err instanceof Error ? err.message : String(err)];
